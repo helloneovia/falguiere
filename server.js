@@ -7,6 +7,7 @@ const multer = require('multer');
 const fs = require('fs');
 const Mailjet = require('node-mailjet');
 const stripe = require('stripe');
+const { setupAdminAuth, isAdmin, SECRET_CMS_KEYS } = require('./admin-auth');
 const QRCode = require('qrcode');
 
 const app = express();
@@ -25,6 +26,10 @@ app.use(compression()); // Gzip/Brotli compression for text assets (HTML, CSS, J
 app.use(cors());
 app.use(express.json());
 
+// Admin sign-in. It must come before the /api routes it guards.
+setupAdminAuth(app);
+
+
 // Serve static files with sensible cache lifetimes for better performance scores.
 const staticCacheControl = (res, filePath) => {
   if (/\.(?:jpg|jpeg|png|webp|gif|svg|ico|woff2?|ttf|eot)$/i.test(filePath)) {
@@ -39,7 +44,13 @@ const staticCacheControl = (res, filePath) => {
   }
 };
 app.use(express.static(path.join(__dirname, '.'), { setHeaders: staticCacheControl })); // Serve static files from current directory
-app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { setHeaders: staticCacheControl })); // Serve uploads directory
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
+  setHeaders: (res, filePath) => {
+    staticCacheControl(res, filePath);
+    // Browsers must not guess a file type: an uploaded file is never run as a page.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+  }
+})); // Serve uploads directory
 
 // Configure Multer for file uploads
 const storage = multer.diskStorage({
@@ -53,6 +64,17 @@ const storage = multer.diskStorage({
   }
 });
 const upload = multer({ storage: storage });
+
+// Public project form: pictures only, up to 10 MB.
+const imageUpload = multer({
+  storage: storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const okType = /^image\/(jpeg|png|webp|gif)$/.test(file.mimetype);
+    const okName = /\.(jpe?g|png|webp|gif)$/i.test(file.originalname);
+    cb(null, okType && okName);
+  }
+});
 
 // Database Connection
 // Uses process.env.DATABASE_URL if available, otherwise falls back to the provided internal Dokploy URL
@@ -395,6 +417,8 @@ app.get('/api/cms', async (req, res) => {
     const result = await pool.query('SELECT * FROM cms_content');
     const content = {};
     result.rows.forEach(row => {
+      // Secret keys stay on the server. The admin page leaves them empty to keep them.
+      if (SECRET_CMS_KEYS.includes(row.key)) return;
       content[row.key] = row.value;
     });
     res.json(content);
@@ -998,14 +1022,16 @@ app.post('/api/create-checkout-session', async (req, res) => {
 app.get('/api/projects', async (req, res) => {
   try {
     const result = await pool.query("SELECT * FROM projects ORDER BY date DESC");
-    res.json(result.rows);
+    // Visitors do not see the email of the person who sent the project.
+    const rows = isAdmin(req) ? result.rows : result.rows.map(({ email, ...project }) => project);
+    res.json(rows);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
-app.post('/api/projects', upload.single('image'), async (req, res) => {
+app.post('/api/projects', imageUpload.single('image'), async (req, res) => {
   try {
     const { name, email, title, description } = req.body;
     let imageUrl = null;
