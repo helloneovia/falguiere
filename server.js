@@ -43,7 +43,20 @@ const staticCacheControl = (res, filePath) => {
     res.setHeader('Cache-Control', 'no-cache');
   }
 };
-app.use(express.static(path.join(__dirname, '.'), { setHeaders: staticCacheControl })); // Serve static files from current directory
+// Only these files may go to browsers. Server code, build scripts, logs, notes
+// and node_modules stay on the server. Other paths fall through to the routes below.
+const PUBLIC_FILES = [
+  /^\/$/,
+  /^\/[\w-]+\.html$/,
+  /^\/(?:script|sw|track|cookie-consent)\.js$/,
+  /^\/styles\.css$/,
+  /^\/(?:manifest\.json|robots\.txt|sitemap\.xml)$/,
+  /^\/(?:assets|playstore_images)\/[\w-]+\.(?:png|jpe?g|webp|gif|svg|ico|json)$/,
+  /^\/\.well-known\/assetlinks\.json$/,
+];
+const isPublicFile = (urlPath) => PUBLIC_FILES.some((pattern) => pattern.test(urlPath));
+const serveSiteFiles = express.static(path.join(__dirname, '.'), { setHeaders: staticCacheControl });
+app.use((req, res, next) => (isPublicFile(req.path) ? serveSiteFiles(req, res, next) : next()));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
   setHeaders: (res, filePath) => {
     staticCacheControl(res, filePath);
@@ -77,8 +90,12 @@ const imageUpload = multer({
 });
 
 // Database Connection
-// Uses process.env.DATABASE_URL if available, otherwise falls back to the provided internal Dokploy URL
-const connectionString = process.env.DATABASE_URL || 'postgresql://postgres:oloh9tvwmfm0a37z@falguiere-db-lxcfce:5432/postgres';
+// The address and password come only from DATABASE_URL on the server, never from the code.
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  console.error('DATABASE_URL is not set. The server cannot start without it.');
+  process.exit(1);
+}
 
 const pool = new Pool({
   connectionString,
