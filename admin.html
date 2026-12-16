@@ -661,7 +661,7 @@
         let currentCode = '';
 
         function pressDigit(digit) {
-            if (currentCode.length < 5) {
+            if (currentCode.length < 12) {
                 currentCode += digit;
                 updateDigicodeScreen();
             }
@@ -679,20 +679,30 @@
             screen.className = 'digicode-screen';
         }
 
-        function validateDigicode() {
+        // The server checks the code and gives a session cookie. The code is not in this page.
+        async function validateDigicode() {
             const screen = document.getElementById('digicodeScreen');
-            if (currentCode === '75015') {
-                screen.classList.add('success');
-                setTimeout(() => {
-                    sessionStorage.setItem('admin_auth', 'true');
-                    unlockAdmin();
-                }, 500);
-            } else {
-                screen.classList.add('error');
-                setTimeout(() => {
-                    clearDigicode();
-                }, 600);
+            let res = null;
+            try {
+                res = await fetch('/api/admin/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: currentCode })
+                });
+            } catch (err) {
+                res = null;
             }
+            if (res && res.ok) {
+                screen.classList.add('success');
+                setTimeout(unlockAdmin, 500);
+                return;
+            }
+            screen.classList.add('error');
+            if (res && (res.status === 429 || res.status === 503)) {
+                const data = await res.json().catch(() => ({}));
+                alert(data.error || 'Connexion impossible pour le moment.');
+            }
+            setTimeout(clearDigicode, 600);
         }
 
         // Support keyboard input
@@ -823,12 +833,14 @@
             document.getElementById('qrUrl').value = (window.__qrBase || 'https://falguiere.org') + page + '?source=' + src;
         }
 
-        function logout() {
-            sessionStorage.removeItem('admin_auth');
+        async function logout() {
+            await fetch('/api/admin/logout', { method: 'POST' }).catch(() => {});
             location.reload();
         }
 
+        let adminUnlocked = false;
         function unlockAdmin() {
+            adminUnlocked = true;
             document.getElementById('loginOverlay').style.display = 'none';
             document.getElementById('adminContent').style.display = 'flex';
             initCMS();
@@ -844,10 +856,23 @@
             renderProjects();
         }
 
+        // When the session ends (after 12 hours or a redeploy), show the code pad again.
+        const plainFetch = window.fetch.bind(window);
+        window.fetch = async function (input, options) {
+            const res = await plainFetch(input, options);
+            if (res.status === 401 && adminUnlocked && !String(input).startsWith('/api/admin/')) {
+                adminUnlocked = false;
+                alert('Votre session est terminée. Entrez le code à nouveau.');
+                location.reload();
+            }
+            return res;
+        };
+
         // Check on load
-        if (sessionStorage.getItem('admin_auth') === 'true') {
-            unlockAdmin();
-        }
+        plainFetch('/api/admin/session')
+            .then(r => r.json())
+            .then(data => { if (data.admin) unlockAdmin(); })
+            .catch(() => {});
 
         // --- Dashboard Data ---
         function formatDate(isoString) {
@@ -1800,9 +1825,10 @@
                     const wrapper = document.createElement('div');
                     wrapper.className = 'cms-field';
                     
+                    const secretNote = secretCmsKeys.includes(field.id) ? ' placeholder="Laisser vide pour garder la clé enregistrée"' : '';
                     wrapper.innerHTML = `
                         <label>${field.label}</label>
-                        <input type="${field.type}" id="cms-${field.id}" value="${value.replace(/"/g, '&quot;')}">
+                        <input type="${field.type}" id="cms-${field.id}" value="${value.replace(/"/g, '&quot;')}"${secretNote}>
                     `;
                     form.appendChild(wrapper);
                 });
@@ -1837,6 +1863,8 @@
             }
         }
         const splitCmsSettings = ``;
+        // These keys stay on the server. The page never receives them.
+        const secretCmsKeys = ['mailjet_api_key', 'mailjet_api_secret', 'stripe_secret_key'];
         async function initSettings() {
             try {
                 const response = await fetch('/api/cms');
@@ -1855,9 +1883,10 @@
                     const wrapper = document.createElement('div');
                     wrapper.className = 'cms-field';
                     
+                    const secretNote = secretCmsKeys.includes(field.id) ? ' placeholder="Laisser vide pour garder la clé enregistrée"' : '';
                     wrapper.innerHTML = `
                         <label>${field.label}</label>
-                        <input type="${field.type}" id="cms-${field.id}" value="${value.replace(/"/g, '&quot;')}">
+                        <input type="${field.type}" id="cms-${field.id}" value="${value.replace(/"/g, '&quot;')}"${secretNote}>
                     `;
                     form.appendChild(wrapper);
                 });
